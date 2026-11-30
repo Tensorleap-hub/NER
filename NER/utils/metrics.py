@@ -1,10 +1,9 @@
 import numpy as np
 from NER.config import CONFIG
-import tensorflow as tf
 from code_loader.inner_leap_binder.leapbinder_decorators import *
 
 from NER.utils.ner import transform_prediction
-from NER.ner import mask_one_hot_labels, map_label_idx_to_cat, map_idx_to_label
+from NER.ner import mask_one_hot_labels, map_label_idx_to_cat, map_idx_to_label, softmax
 
 
 @tensorleap_custom_metric(name="metrics",direction=MetricDirection.Downward)
@@ -27,8 +26,8 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
         [C]_precision, [C]_recall, [C]_f1_score for any category class C: [LOC, ORG, PER, MISC]
 
     """
-    ground_truth = tf.convert_to_tensor(ground_truth)
-    prediction = tf.convert_to_tensor(prediction)
+    ground_truth = np.asarray(ground_truth)
+    prediction = np.asarray(prediction)
 
     # TODO: add ignoring CLS PAD tokens etc
     O_token = CONFIG["labels"][0]
@@ -37,8 +36,8 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
     # Transform the prediction and swap the labels order to gt
     prediction = transform_prediction(prediction)
     # Transform to labels
-    ground_truth = tf.argmax(ground_truth, -1)
-    prediction = tf.argmax(prediction, -1)
+    ground_truth = np.argmax(ground_truth, -1)
+    prediction = np.argmax(prediction, -1)
 
     categories = list(map_label_idx_to_cat.values())
     metrics_names = ["accuracy", "precision", "recall", "f1_score"]
@@ -58,8 +57,8 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
 
         # mask by -100 labels
         if sample_mask is not None:
-            sample_ground_truth = tf.boolean_mask(sample_ground_truth, sample_mask)
-            sample_prediction = tf.boolean_mask(sample_prediction, sample_mask)
+            sample_ground_truth = sample_ground_truth[sample_mask]
+            sample_prediction = sample_prediction[sample_mask]
 
         true_positives = 0
         false_positives = 0
@@ -68,8 +67,6 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
         class_metrics = {}
 
         for true_label, pred_label in zip(sample_ground_truth, sample_prediction):
-            true_label, pred_label = true_label.numpy(), pred_label.numpy()
-
             # Global All Classes TP, FN, ...
             if pred_label == true_label and pred_label != O_token:  # Count only entity labels
                 true_positives += 1
@@ -79,7 +76,7 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
                 if true_label != O_token:
                     false_negatives += 1
 
-        sample_ground_truth, sample_prediction = np.array([map_label_idx_to_cat[l] for l in sample_ground_truth.numpy()]), np.array([map_label_idx_to_cat[l] for l in sample_prediction.numpy()])
+        sample_ground_truth, sample_prediction = np.array([map_label_idx_to_cat[l] for l in sample_ground_truth]), np.array([map_label_idx_to_cat[l] for l in sample_prediction])
         # Category-specific TP, FP, FN
         for cls in categories:
             TP = np.sum((sample_ground_truth == cls) & (sample_prediction == cls))
@@ -96,8 +93,8 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
             # Assign class-specific metrics to the dictionary
             class_metrics.update({f'{cls}_precision': precision, f'{cls}_recall': recall, f'{cls}_f1_score': f1_score, f'{cls}_accuracy': accuracy})
 
-        acc = tf.reduce_sum(tf.cast(sample_ground_truth == sample_prediction, tf.int32)) / max(1, len(sample_ground_truth))
-        acc = acc.numpy().astype(np.float32)
+        acc = np.sum((sample_ground_truth == sample_prediction).astype(np.int32)) / max(1, len(sample_ground_truth))
+        acc = np.float32(acc)
         precision = true_positives / (true_positives + false_positives) if (true_positives + false_positives) > 0 else 0
         recall = true_positives / (true_positives + false_negatives) if (true_positives + false_negatives) > 0 else 0
         f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
@@ -110,7 +107,7 @@ def calc_metrics(ground_truth: np.ndarray, prediction: np.ndarray):
         for k in metrics:
             metrics[k].append(dic_scores[k])
 
-    # Convert to tensorflow tensor
+    # Convert to float32 arrays
     for k, v in metrics.items():
         metrics[k] = np.array(v, dtype=np.float32)
 
@@ -138,16 +135,15 @@ def compute_entity_entropy_per_sample(ground_truth: np.ndarray, prediction: np.n
     :return: Single entropy score per sample, using the mean of entity token entropies.
     """
 
-    ground_truth = tf.convert_to_tensor(ground_truth)
-    prediction = tf.convert_to_tensor(prediction)
+    ground_truth = np.asarray(ground_truth)
 
     # Transform map labels to GT
     prediction = transform_prediction(prediction)
     # Apply Softmax to the logits
-    prediction = tf.nn.softmax(prediction, 1)
+    prediction = softmax(prediction, 1)
 
     # Convert one hot to labels
-    ground_truth = tf.argmax(ground_truth, -1)
+    ground_truth = np.argmax(ground_truth, -1)
 
     # Filter probability distributions and labels to include only entities
     entity_prob_distributions = [[prob_dist for prob_dist, label in zip(pred, gt) if label > 0] for pred, gt in zip(prediction, ground_truth)]
@@ -155,7 +151,11 @@ def compute_entity_entropy_per_sample(ground_truth: np.ndarray, prediction: np.n
     entropies = [[shannon_entropy(token_dist) for token_dist in dist] for dist in entity_prob_distributions]
 
     # Return the mean entropy of entity tokens, or another aggregation method
-    return (tf.reduce_mean(entropies, -1) if entropies else tf.zeros_like(ground_truth)).numpy() # Handle case with no entities
+    if not entropies:
+        return np.zeros_like(ground_truth)  # Handle case with no entities
+    entropies = np.asarray(entropies, dtype=np.float32)
+    # float32 mean; returned in the prediction's dtype, or float32 when no sample has an entity token (as before)
+    return np.mean(entropies, -1).astype(prediction.dtype if entropies.size else np.float32)
 
 
 def extract_entities(label_sequence):
@@ -238,19 +238,16 @@ def count_splitting_merging_errors(ground_truth: np.ndarray, prediction: np.ndar
     - Merging errors occur when multiple ground truth entities are merged into a single entity in the predictions.
 
     """
-    ground_truth = tf.convert_to_tensor(ground_truth)
-    prediction = tf.convert_to_tensor(prediction)
+    ground_truth = np.asarray(ground_truth)
+    prediction = np.asarray(prediction)
 
     # Mask irrelevant labels
     batch_mask = mask_one_hot_labels(ground_truth)
     # Transform the prediction and swap the labels order according to gt
     prediction = transform_prediction(prediction)
     # Transform logits to labels
-    ground_truth = tf.argmax(ground_truth, -1)
-    prediction = tf.argmax(prediction, -1)
-
-    ground_truth = ground_truth.numpy()
-    prediction = prediction.numpy()
+    ground_truth = np.argmax(ground_truth, -1)
+    prediction = np.argmax(prediction, -1)
 
     # Mask Gt and Pred accordingly
     ground_truth = np.stack([gt[mask] for gt, mask in zip(ground_truth, batch_mask)])

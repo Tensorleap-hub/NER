@@ -1,7 +1,6 @@
 from typing import List, Tuple
 
 import numpy as np
-import tensorflow as tf
 
 from NER.config import CONFIG
 
@@ -42,13 +41,14 @@ def _is_entity(tag: str) -> bool:
     return tag != CONFIG["labels"][0]
 
 
-def transform_prediction(tensor: tf.Tensor):
+def transform_prediction(tensor: np.ndarray):
     """ Check if need to transform the tensor shape: [B, 512, 9] """
+    tensor = np.asarray(tensor)
     if tensor.shape[-1] != len(CONFIG['labels']):
-        tensor = tf.transpose(tensor, perm=[0, 2, 1])
+        tensor = np.transpose(tensor, (0, 2, 1))
     # Permute the order of model logits predictions to the order given by HuggingFace DS
     permute_idx = [ds_label_to_model_label[l] for l in model_labels]
-    tensor_permuted = tf.gather(tensor, permute_idx, axis=-1)
+    tensor_permuted = np.take(tensor, permute_idx, axis=-1)
     return tensor_permuted
 
 
