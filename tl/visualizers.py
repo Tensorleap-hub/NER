@@ -26,7 +26,7 @@ from tl.tl_utils import mark_start_of_instance
 def input_visualizer(input_ids: np.ndarray) -> LeapText:
     input_ids = np.squeeze(input_ids)
     input_ids = input_ids[0] if len(input_ids.shape) == 2 else input_ids  # flatten for batch shape
-    input_ids = tf.cast(input_ids, dtype=tf.int32)
+    input_ids = np.asarray(input_ids).astype(np.int32)
     text = decode_token_ids(input_ids)
     return LeapText(text)
 
@@ -173,8 +173,7 @@ def loss_visualizer(input_ids: np.ndarray, ground_truth: np.ndarray, prediction:
     prediction = prediction[mask]
     ground_truth = ground_truth[mask]
     # calc loss per token
-    loss = tf.keras.losses.CategoricalCrossentropy(from_logits=True, axis=-1, reduction=tf.keras.losses.Reduction.NONE)
-    loss_data = loss(ground_truth, prediction)           # [#tokens, ]
+    loss_data = categorical_crossentropy_from_logits(ground_truth, prediction)           # [#tokens, ]
     loss_data = np.expand_dims(loss_data, -1)*100
     # get heatmap based on loss
 

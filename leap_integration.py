@@ -7,7 +7,6 @@ from leap_binder import preprocess_func, preprocess_func_ul, input_encoder, gt_e
 import onnxruntime as ort
 
 from tqdm import tqdm
-from transformers import TFAutoModelForTokenClassification
 
 from NER.ner import *
 from leap_binder import *

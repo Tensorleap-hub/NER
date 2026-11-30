@@ -1,7 +1,6 @@
 from typing import List, Tuple
 
 import numpy as np
-import tensorflow as tf
 
 from code_loader.contract.datasetclasses import ConfusionMatrixElement
 from code_loader.contract.enums import ConfusionMatrixValue

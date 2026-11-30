@@ -1,6 +1,5 @@
 from typing import List
 import numpy as np
-import tensorflow as tf
 from transformers import AutoTokenizer
 
 from code_loader.inner_leap_binder.leapbinder_decorators import tensorleap_custom_loss
@@ -46,7 +45,7 @@ def tokenize_and_align_labels(examples):
     # tokenized_inputs = tokenizer(
     #     tokens, truncation=True, is_split_into_words=True, return_tensors="tf"
     # )
-    tokenized_inputs = tokenizer(tokens, return_tensors="tf", max_length=CONFIG["max_length"], padding="max_length", truncation=True, is_split_into_words=True)
+    tokenized_inputs = tokenizer(tokens, return_tensors="np", max_length=CONFIG["max_length"], padding="max_length", truncation=True, is_split_into_words=True)
 
     new_labels = []
     for i, tags in enumerate(labels):
@@ -57,7 +56,7 @@ def tokenize_and_align_labels(examples):
     return tokenized_inputs
 
 
-def postprocess_predictions(predictions: tf.Tensor, input_ids: List[int] = None):
+def postprocess_predictions(predictions: np.ndarray, input_ids: List[int] = None):
     """ given predictions tensor return a list of the labels
     if gt labels are given mask based on -100 token """
     # Classes
@@ -65,7 +64,6 @@ def postprocess_predictions(predictions: tf.Tensor, input_ids: List[int] = None)
 
     # Logits to predicted labels
     predictions = transform_prediction(predictions)
-    predictions = predictions.numpy()
     # Take argmax as the index label
     predictions = predictions.argmax(-1)
     if input_ids is not None:
@@ -108,9 +106,10 @@ def decode_token_ids(input_ids: List[int]) -> List[str]:
 def decode(tensor):
     "Given logits tensor return the labels classifying each token "
     idx_outputs, labels_outputs = [], []
-    tensor = tf.expand_dims(tensor, 0) if len(tensor.shape) == 2 else tensor
+    tensor = np.asarray(tensor)
+    tensor = np.expand_dims(tensor, 0) if len(tensor.shape) == 2 else tensor
     for i in range(tensor.shape[0]):
-        pred_idx = np.argmax(tensor[i].numpy(), -1)
+        pred_idx = np.argmax(tensor[i], -1)
         labels = [map_idx_to_label[i] for i in pred_idx]
         # Truncate/ Pad the tensors
         pred_idx, labels = truncate_pad(pred_idx), truncate_pad(labels)
@@ -134,29 +133,41 @@ def truncate_pad(decoded: List[str], token=0) ->List[str]:
         decoded = decoded[:max_length]
     return decoded
 
+def softmax(logits: np.ndarray, axis: int = -1) -> np.ndarray:
+    """ Computed in float32 (the engine hands float16 logits) and returned in the input dtype """
+    logits = np.asarray(logits)
+    shifted = logits.astype(np.float32) - np.max(logits, axis=axis, keepdims=True).astype(np.float32)
+    exp = np.exp(shifted)
+    return (exp / np.sum(exp, axis=axis, keepdims=True)).astype(logits.dtype)
+
+
+def categorical_crossentropy_from_logits(ground_truth: np.ndarray, logits: np.ndarray) -> np.ndarray:
+    """ Cross-entropy over the last axis, per token (keras CategoricalCrossentropy(from_logits=True, reduction='none')) """
+    logits = np.asarray(logits)
+    work = np.asarray(logits, dtype=np.float32)
+    shifted = work - np.max(work, axis=-1, keepdims=True)
+    log_probs = shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+    return (-np.sum(np.asarray(ground_truth, dtype=np.float32) * log_probs, axis=-1)).astype(logits.dtype)
+
+
 @tensorleap_custom_loss(name="CE_loss")
 def CE_loss(ground_truth: np.ndarray, prediction: np.ndarray) -> np.ndarray:
-    ground_truth = tf.convert_to_tensor(ground_truth)
-    prediction = tf.convert_to_tensor(prediction)
-
     prediction = transform_prediction(prediction)
-    loss = tf.keras.losses.CategoricalCrossentropy(from_logits=True, reduction='none')
     # -100 label encoded as zero vec i.e., (0, 0, .., 0) thus we don't need to mask in the loss
-    loss_val = loss(ground_truth, prediction)
-    loss_val = tf.reduce_mean(loss_val, axis=1)
-    return loss_val.numpy()
+    loss_val = categorical_crossentropy_from_logits(ground_truth, prediction)
+    return np.mean(loss_val, axis=1, dtype=np.float32).astype(loss_val.dtype)
 
 
 def mask_one_hot_labels(ground_truth):
     """ Given GT one hot encoded mask return bool mask for valid tokens i.e., exclude CLS SEP and PAD tokens """
-    ground_truth = tf.reduce_sum(ground_truth, -1)
-    mask = tf.math.not_equal(ground_truth, 0)       # why 0?
+    ground_truth = np.sum(ground_truth, -1)
+    mask = ground_truth != 0       # why 0?
     return mask
 
 
 def mask_based_inputs(input_ids):
     """ Given input ids return bool mask for valid tokens
     That is until begin of 0 token ids """
-    mask = ~tf.equal(input_ids, 0)
+    mask = np.asarray(input_ids) != 0
     return mask
 

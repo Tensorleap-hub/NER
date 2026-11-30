@@ -64,30 +64,38 @@ def input_encoder(idx: int, preprocess: PreprocessResponse) -> np.ndarray:
 def input_ids(idx: int, preprocess: PreprocessResponse) -> np.ndarray:
     inputs = input_encoder(idx, preprocess).data
     inputs = inputs["input_ids"][0]
-    return inputs.numpy().astype(np.float32)
+    return np.asarray(inputs).astype(np.float32)
 
 
 @tensorleap_input_encoder(name="input_type_ids",channel_dim=-1)
 def input_type_ids(idx: int, preprocess: PreprocessResponse) -> np.ndarray:
     inputs = input_encoder(idx, preprocess).data
     inputs = inputs["token_type_ids"][0]
-    return inputs.numpy().astype(np.float32)
+    return np.asarray(inputs).astype(np.float32)
 
 
 @tensorleap_input_encoder(name="attention_mask",channel_dim=-1)
 def input_attention_mask(idx: int, preprocess: PreprocessResponse) -> np.ndarray:
     inputs = input_encoder(idx, preprocess).data
     inputs = inputs["attention_mask"][0]
-    return inputs.numpy().astype(np.float32)
+    return np.asarray(inputs).astype(np.float32)
 
 
 # Ground truth encoder fetches the label with the index `idx` from the `labels` array set in
 # the PreprocessResponse's data. Returns a numpy array containing a hot vector label correlated with the sample.
+def one_hot(labels: np.ndarray, depth: int) -> np.ndarray:
+    """ float32 one-hot over the last axis; out-of-range labels (the -100 ignore index) become all-zero rows, as in tf.one_hot """
+    valid = (labels >= 0) & (labels < depth)
+    out = np.zeros(labels.shape + (depth,), dtype=np.float32)
+    out[valid, labels[valid]] = 1.0
+    return out
+
+
 @tensorleap_gt_encoder(name="attention_mask_gt")
 def gt_encoder(idx: int, preprocess: PreprocessResponse) -> np.ndarray:
     tokenized_inputs = input_encoder(idx, preprocess)   # get tokenized labels
     labels = tokenized_inputs.data["labels"]
-    gt_tensor_one_hot = tf.one_hot(labels, depth=len(CONFIG["labels"])).numpy()
+    gt_tensor_one_hot = one_hot(np.asarray(labels), depth=len(CONFIG["labels"]))
     return gt_tensor_one_hot[0]
 
 
